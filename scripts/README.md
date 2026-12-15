@@ -5,6 +5,7 @@
 | build.sh / build.bat | Linux/macOS / Windows | 构建 askdata-server 可执行 jar（--with-tests / --offline） |
 | run-tests.sh / run-tests.bat | Linux/macOS / Windows | 跑测试：全量（内嵌 PG）或 --live 外部引擎 |
 | server.sh / server.bat | Linux/macOS / Windows | jar 进程管理：start / stop / status / restart / log |
+| docker.sh / docker.bat | Linux/macOS / Windows | Docker 部署：build / up / down / restart / status / log |
 
 ## server（jar 管理）
 
@@ -31,3 +32,27 @@ askdata\scripts\server.bat stop
 ```
 
 PID 文件：askdata/askdata-server.pid；日志：askdata/askdata-server.log。
+
+## docker（容器部署）
+
+```bash
+# Linux/macOS
+./scripts/docker.sh build      # 构建 askdata-server:latest（需先构建 web/dist）
+./scripts/docker.sh up         # 启动应用 + MySQL/Redis/MinIO/Qdrant
+./scripts/docker.sh status
+./scripts/docker.sh log        # 实时跟踪应用日志
+./scripts/docker.sh restart
+./scripts/docker.sh down       # 停止服务（保留数据卷）
+```
+
+```bat
+REM Windows
+scripts\docker.bat build
+scripts\docker.bat up
+scripts\docker.bat status
+scripts\docker.bat log
+scripts\docker.bat restart
+scripts\docker.bat down
+```
+
+`build` 从仓库根构建，自动把宿主 Maven 仓库作为 `m2repo` 构建上下文传入（默认读 ~/.m2/settings.xml 的 localRepository），可用 `M2REPO` / `IMAGE` 环境变量覆盖。构建前需先 `cd askdata-server/web && npm run build` 生成 `web/dist`。`up` 等子命令使用 `deploy/docker/docker-compose.yml`，compose 里的相对挂载路径相对该文件解析。

@@ -2,7 +2,7 @@
 # 平台线：Java 8 / Spring Boot 2.7.18 / fw-plus 0.1.1（dev 分支）
 #
 # 构建上下文必须为仓库根：
-#   docker buildx build -f askdata/deploy/docker/Dockerfile \
+#   docker buildx build -f deploy/docker/Dockerfile \
 #     --build-context m2repo="/Users/xiongxiao/Workspace/Idea/maven/repo" \
 #     -t askdata-server:latest .
 #   （路径以本机 ~/.m2/settings.xml 的 localRepository 为准；默认 ~/.m2/repository 可能没有 fw-plus 构件）
@@ -13,7 +13,7 @@
 #      cd ../java-framework && mvn install -Drevision=0.1.1-SNAPSHOT -DskipTests
 #    容器内构建复用这份仓库：用命名构建上下文 m2repo 把宿主本地仓库挂进来，首次拷入
 #    BuildKit 缓存卷，后续构建直接命中缓存（Maven 写的元数据也留在缓存里）。
-# 2) 前端产物 askdata/askdata-server/web/dist 需预先构建好（pom 会把 web/dist 拷进 static/）。
+# 2) 前端产物 askdata-server/web/dist 需预先构建好（pom 会把 web/dist 拷进 static/）。
 FROM maven:3.9-eclipse-temurin-8 AS build
 WORKDIR /build
 COPY . .
@@ -26,8 +26,8 @@ RUN --mount=type=bind,from=m2repo,target=/m2seed,readonly \
     --mount=type=cache,target=/root/.m2/repository,id=askdata-m2 \
     sh -c 'mkdir -p /root/.m2/repository; \
       cp -a /m2seed/. /root/.m2/repository/' \
- && mvn -B -pl askdata/askdata-server -am -Drevision=0.1.1-SNAPSHOT -DskipTests -Dskip.npm=true -Dfrontend.skip=true clean package \
- && cp askdata/askdata-server/target/askdata-server.jar /build/app.jar
+ && mvn -B -pl askdata-server -am -Drevision=0.1.1-SNAPSHOT -DskipTests -Dskip.npm=true -Dfrontend.skip=true clean package \
+ && cp askdata-server/target/askdata-server.jar /build/app.jar
 
 # 阶段二：运行（仅 JRE 8）
 FROM eclipse-temurin:8-jre
