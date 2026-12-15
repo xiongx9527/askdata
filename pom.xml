@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.xiongx9527.fw.plus.ai</groupId>
+        <artifactId>fw-plus-ai-build</artifactId>
+        <version>0.1.1-SNAPSHOT</version>
+    </parent>
+
+    <groupId>com.xiongx9527</groupId>
+    <artifactId>askdata</artifactId>
+    <version>${revision}</version>
+    <packaging>pom</packaging>
+
+    <name>askdata product</name>
+    <description>问数产品：自然语言转 SQL、数据源管理、问答对话、图表可视化，前后端一体化单 JAR 部署。本项目从 java-product 拆分而来，作为独立仓库维护。</description>
+
+    <modules>
+        <module>askdata-server</module>
+    </modules>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <maven.compiler.source>1.8</maven.compiler.source>
+        <maven.compiler.target>1.8</maven.compiler.target>
+        <revision>0.1.1-SNAPSHOT</revision>
+        <!-- 默认执行测试：CI 与本地构建都要跑（真实环境用例在依赖不可达时自行 assume-skip） -->
+        <maven.test.skip>false</maven.test.skip>
+        <!-- 跳过 javadoc / install / deploy -->
+        <maven.javadoc.skip>true</maven.javadoc.skip>
+        <maven.install.skip>true</maven.install.skip>
+        <maven.deploy.skip>true</maven.deploy.skip>
+    </properties>
+</project>

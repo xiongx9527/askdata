@@ -1,0 +1,713 @@
+package com.xiongx9527.askdata.mcp;
+
+import cn.dev33.satoken.stp.StpUtil;
+import com.ajaxjs.mcp.server.feature.annotation.McpService;
+import com.ajaxjs.mcp.server.feature.annotation.Tool;
+import com.ajaxjs.mcp.server.feature.annotation.ToolArg;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.xiongx9527.fw.plus.common.util.SpringUtils;
+import com.xiongx9527.askdata.chat.service.ChatQuestionService;
+import com.xiongx9527.askdata.chat.service.ChatService;
+import com.xiongx9527.askdata.common.i18n.I18n;
+import com.xiongx9527.askdata.common.util.Rows;
+import com.xiongx9527.askdata.datasource.service.DatasourceService;
+import com.xiongx9527.askdata.system.service.CurrentUserService;
+import com.xiongx9527.askdata.system.auth.CryptoUtil;
+import com.xiongx9527.askdata.system.auth.PasswordHasher;
+import com.xiongx9527.askdata.system.repository.UserRepository;
+import com.xiongx9527.askdata.system.service.AiModelService;
+import com.xiongx9527.askdata.system.service.WorkspaceService;
+import com.xiongx9527.askdata.system.repository.UserWsRepository;
+import com.xiongx9527.askdata.common.web.AuthContext;
+import com.xiongx9527.askdata.common.web.BadRequestException;
+import com.xiongx9527.askdata.common.web.ForbiddenException;
+import org.springframework.context.i18n.LocaleContextHolder;
+import org.springframework.stereotype.Component;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * askdata 的 MCP 工具集（框架 fw-plus-ai-mcp-server 扫描注册）。
+ *
+ * <p>工具类由框架反射无参实例化，业务服务经框架的 {@link SpringUtils#getBean(Class)} 从容器获取。
+ * 能力对齐 SQLBot MCP 7 operations：datasource_list、workspace_list、model_list、chat_start、
+ * access_token、question_answer（returnImg 可选）、mcp_assistant；另有 server_info 连通探针。
+ *
+ * <p>所有问数类工具（question_answer / mcp_question / mcp_assistant）一律收敛到
+ * {@link ChatQuestionService}，与 Web 主链路共用同一套提示词、选表、权限与校验逻辑。</p>
+ */
+@McpService
+@Component
+public class AskdataMcpTools {
+
+    private static final Logger log = LoggerFactory.getLogger(AskdataMcpTools.class);
+
+    /**
+     * 列出 askdata 数据源（返回 JSON 数组）。
+     */
+    @Tool(value = "datasource_list", description = "列出当前用户/工作空间可用的数据源（JSON 数组）；管理员可用 workspaceId 指定工作空间")
+    public String datasource_list(@ToolArg(value = "workspaceId", required = false, description = "工作空间 ID；管理员可指定，不传则按当前用户所属工作空间查询") Long workspaceId) throws Exception {
+        ObjectMapper mapper = SpringUtils.getBean(ObjectMapper.class);
+        try {
+            DatasourceService datasourceService = SpringUtils.getBean(DatasourceService.class);
+            // 对齐 SQLBot mcp_ds_list：按当前用户 oid 过滤；管理员可显式指定 workspaceId
+            List<Map<String, Object>> list = datasourceService.list(workspaceId);
+            sanitizeDatasourceList(list);
+            return mapper.writeValueAsString(list);
+        } catch (ForbiddenException e) {
+            throw e;
+        } catch (Exception e) {
+            return errorJson(mapper, "datasource_list", e);
+        }
+    }
+
+    /**
+     * 服务信息探针：用于 MCP client 验证 askdata MCP 链路连通。
+     */
+    @Tool(value = "server_info", description = "返回 askdata MCP 服务信息（连通性探针）")
+    public String server_info() throws Exception {
+        Map<String, Object> info = new LinkedHashMap<String, Object>();
+        info.put("app", "askdata");
+        info.put("mcp", "fw-plus-ai-mcp-server");
+        info.put("transport", "http-sse");
+        ObjectMapper mapper = SpringUtils.getBean(ObjectMapper.class);
+        return mapper.writeValueAsString(info);
+    }
+
+    /**
+     * 工作空间列表（对齐 SQLBot mcp_ws_list）：当前登录用户可管理的工作空间。
+     * 非管理员 / 未登录时返回可读错误（不抛异常）。
+     */
+    @Tool(value = "workspace_list", description = "列出当前用户可管理的工作空间（对齐 SQLBot mcp_ws_list）")
+    public String workspace_list() throws Exception {
+        ObjectMapper mapper = SpringUtils.getBean(ObjectMapper.class);
+        try {
+            WorkspaceService service = SpringUtils.getBean(WorkspaceService.class);
+            // A10/L1：MCP 列表只返回 {id,name} 并按翻译后的名称升序
+            return mapper.writeValueAsString(service.listOptions());
+        } catch (ForbiddenException e) {
+            throw e;
+        } catch (Exception e) {
+            return errorJson(mapper, "workspace_list", e);
+        }
+    }
+
+    /**
+     * 当前工作空间可用模型（对齐 SQLBot mcp_model_list）。
+     */
+    @Tool(value = "model_list", description = "列出当前工作空间可用的对话模型（对齐 SQLBot mcp_model_list）")
+    public String model_list() throws Exception {
+        ObjectMapper mapper = SpringUtils.getBean(ObjectMapper.class);
+        try {
+            // 对齐 SQLBot mcp_model_list：按调用者当前工作空间取模型，不要求管理员（REST 的 by_ws 才限管理员）
+            CurrentUserService users = currentUserService();
+            long oid = users.oidOf(users.currentUser());
+            AiModelService service = SpringUtils.getBean(AiModelService.class);
+            return mapper.writeValueAsString(service.listByWsWithDefault(oid));
+        } catch (Exception e) {
+            return errorJson(mapper, "model_list", e);
+        }
+    }
+
+    /**
+     * 开启一次问数会话（对齐 SQLBot mcp_start）：可指定数据源与初始问题，返回 chat_id 等会话信息。
+     */
+    @Tool(value = "chat_start", description = "开启一次问数会话（对齐 SQLBot mcp_start）：可带 datasourceId/question，返回 chat_id 等会话信息")
+    public String chat_start(@ToolArg(value = "datasourceId", required = false, description = "数据源 ID，指定会话绑定的数据源") Long datasourceId,
+                             @ToolArg(value = "question", required = false, description = "开场问题，可选，用于初始化会话上下文") String question) throws Exception {
+        ObjectMapper mapper = SpringUtils.getBean(ObjectMapper.class);
+        try {
+            ChatService service = SpringUtils.getBean(ChatService.class);
+            Map<String, Object> body = new LinkedHashMap<String, Object>();
+            if (datasourceId != null) {
+                body.put("datasource", datasourceId);
+            }
+            if (question != null) {
+                body.put("question", question);
+            }
+            // A6/D7：MCP 只建 chat，不建 first_chat 空记录
+            return mapper.writeValueAsString(service.startForMcp(body));
+        } catch (ForbiddenException e) {
+            throw e;
+        } catch (Exception e) {
+            return errorJson(mapper, "chat_start", e);
+        }
+    }
+
+    /**
+     * 用户名/口令换取访问 token（对齐 SQLBot mcp_access_token）。
+     * 复用登录校验（MD5 比对 sys_user.password）并签发 Sa-Token；失败返回可读错误。
+     */
+    @Tool(value = "access_token", description = "用户名/口令换取访问 token（对齐 SQLBot mcp_access_token）")
+    public String access_token(@ToolArg(value = "username", description = "用户名，用于换取访问 token") String username,
+                               @ToolArg(value = "password", description = "密码，用于换取访问 token") String password) throws Exception {
+        ObjectMapper mapper = SpringUtils.getBean(ObjectMapper.class);
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        UserRepository repository = SpringUtils.getBean(UserRepository.class);
+        Optional<Map<String, Object>> userRow = username == null ? Optional.empty() : repository.findByAccount(username);
+        if (!userRow.isPresent()
+                || !PasswordHasher.verifyPassword(password == null ? "" : password,
+                        String.valueOf(userRow.get().get("password")))) {
+            out.put("error", I18n.msg("login.account.pwd.error"));
+            return mapper.writeValueAsString(out);
+        }
+        Map<String, Object> user = userRow.get();
+        long oid = toLong(user.get("oid"));
+        long status = toLong(user.get("status"));
+        long origin = toLong(user.get("origin"));
+        if (oid == 0) {
+            out.put("error", I18n.msg("mcp.error.user.no.workspace"));
+            return mapper.writeValueAsString(out);
+        }
+        if (status != 1) {
+            out.put("error", I18n.msg("mcp.error.user.disabled"));
+            return mapper.writeValueAsString(out);
+        }
+        if (origin != 0) {
+            out.put("error", I18n.msg("mcp.error.third.party.pwd"));
+            return mapper.writeValueAsString(out);
+        }
+        try {
+            StpUtil.login(toLong(user.get("id")));
+            String tokenValue = StpUtil.getTokenValue();
+            out.put("token", tokenValue);
+            out.put("tokenName", StpUtil.getTokenName());
+            // SQLBot 兼容字段：预设客户端按 access_token 键读取令牌
+            out.put("access_token", tokenValue);
+        } catch (Exception e) {
+            out.put("error", I18n.msg("mcp.error.token.sign.failed", e.getMessage()));
+        }
+        return mapper.writeValueAsString(out);
+    }
+
+    private String errorJson(ObjectMapper mapper, String tool, Exception e) throws Exception {
+        Map<String, Object> err = new LinkedHashMap<String, Object>();
+        err.put("error", I18n.msg("mcp.error.tool.failed", tool, e.getMessage()));
+        return mapper.writeValueAsString(err);
+    }
+
+    private static long toLong(Object value) {
+        if (value == null) {
+            return 0L;
+        }
+        return value instanceof Number ? ((Number) value).longValue() : Long.parseLong(String.valueOf(value).trim());
+    }
+
+    /**
+     * 问数（NL2SQL）：自然语言 → SQL → 只读执行，返回 question/sql/rows。
+     * 对齐 SQLBot {@code mcp_question}：支持 datasourceId（选定数据源）、chatId（续接会话并落库）、
+     * customModel（按次选模型）、returnImg（是否出图）。未装配模型时返回可读错误。
+     */
+    /**
+     * 推荐追问：问数完成后基于该轮问答 + 图表 + 历史生成 n 条可继续提问的问题（对齐 PC 端
+     * POST /chat/recommend_questions/{rid}），供 App 在报表后列出 1/2/3/4 让用户选。
+     * recordId 来自 question_answer 返回值。
+     */
+    @Tool(value = "recommend_questions", description = "问数后生成推荐追问列表（默认4条）：传 recordId（问数返回的记录ID），返回 questions 字符串数组，供助手列出让用户继续提问")
+    public String recommend_questions(@ToolArg("recordId") Long recordId,
+                                      @ToolArg(value = "articlesNumber", required = false) Integer articlesNumber) throws Exception {
+        ObjectMapper mapper = SpringUtils.getBean(ObjectMapper.class);
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        if (recordId == null || recordId <= 0) {
+            out.put("questions", new ArrayList<String>());
+            return mapper.writeValueAsString(out);
+        }
+        try {
+            ChatQuestionService qs = SpringUtils.getBean(ChatQuestionService.class);
+            List<String> questions = qs.recommendQuestionsForRecord(recordId,
+                    articlesNumber == null || articlesNumber <= 0 ? 4 : articlesNumber);
+            out.put("questions", questions);
+            out.put("recordId", recordId);
+        } catch (Exception e) {
+            log.warn("MCP recommend_questions 失败（兜底空数组）: {}", e.getMessage());
+            out.put("questions", new ArrayList<String>());
+            out.put("error", e.getMessage());
+        }
+        return mapper.writeValueAsString(out);
+    }
+
+    @Tool(value = "question_answer", description = "问数：自然语言转SQL并只读执行，返回 SQL 与结果行；可指定 datasourceId、chatId、customModel、withChart、returnImg（对齐 SQLBot mcp_question）")
+    public String question_answer(@ToolArg(value = "question", description = "自然语言问题（问数输入）") String question,
+                                 @ToolArg(value = "datasourceId", required = false, description = "数据源 ID，指定查询的数据源；不传则使用默认数据源") Long datasourceId,
+                                 @ToolArg(value = "chatId", required = false, description = "会话 ID，续接已有问数会话并落库；不传则新建会话") Long chatId,
+                                 @ToolArg(value = "customModel", required = false, description = "按次指定对话模型 ID，不传则使用工作空间默认模型") Long customModel,
+                                 @ToolArg(value = "withChart", required = false, description = "是否生成图表（默认 false 只返回数据，省约 1.4s；true 才生成图表配置与图片）") Boolean withChart,
+                                 @ToolArg(value = "returnImg", required = false, description = "是否渲染图片（仅 withChart=true 时生效，默认 true）") Boolean returnImg) throws Exception {
+        ObjectMapper mapper = SpringUtils.getBean(ObjectMapper.class);
+        if (question == null || question.trim().isEmpty()) {
+            Map<String, Object> err = new LinkedHashMap<String, Object>();
+            err.put("error", I18n.msg("i18n_miss_args", "question"));
+            return mapper.writeValueAsString(err);
+        }
+        // 收敛到主链路：缺失 chatId 时先建 MCP 会话（origin=1），与 mcp_question 同一条管线
+        Long chatIdL = resolveChatForQuestion(chatId, question);
+
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        body.put("chat_id", chatIdL);
+        body.put("question", question);
+        if (datasourceId != null) {
+            body.put("datasource_id", datasourceId);
+        }
+        if (customModel != null) {
+            body.put("custom_model", customModel);
+        }
+        if (returnImg != null) {
+            body.put("return_img", returnImg);
+        }
+        applyFinishStep(body, withChart);
+        Map<String, Object> result;
+        try {
+            result = SpringUtils.getBean(ChatQuestionService.class).ask(body);
+        } catch (Exception e) {
+            Map<String, Object> err = new LinkedHashMap<String, Object>();
+            err.put("success", false);
+            err.put("message", e.getMessage() == null ? e.toString() : e.getMessage());
+            return mapper.writeValueAsString(err);
+        }
+        // A15：非交互问答直接返回自包含 Markdown（记录 ID + 结果表格 + 图片行），与 Web SSE JSON 帧解耦
+        return toMarkdownAnswer(result, question);
+    }
+
+    /**
+     * A7：{@code returnImg} 语义（对齐 SQLBot {@code McpQuestion.return_img}）——
+     * 未传时默认 true（命中即返图），显式 false 时完全不渲染、响应不含 {@code imageUrl}。
+     */
+    static boolean shouldReturnImage(Boolean returnImg) {
+        return returnImg == null || returnImg;
+    }
+
+    /**
+     * MCP 问数默认跳过图表生成与出图（省钱省时）：图表 LLM + SSR 渲染约 1.4s，
+     * 而 MCP 客户端用结构化数据自行渲染，不需要服务端图片。
+     *
+     * <p>业务显式传 {@code withChart=true} 时走完整链路（生成图表配置 + 图片）；
+     * 未传 / false 时注入 {@code finish_step=QUERY_DATA}，命中
+     * {@code ChatQuestionService} 的快路径，只到 SQL + 数据为止。</p>
+     */
+    static void applyFinishStep(Map<String, Object> body, Boolean withChart) {
+        if (!Boolean.TRUE.equals(withChart)) {
+            body.put("finish_step", "QUERY_DATA");
+        }
+    }
+
+    /**
+     * A15：MCP 非交互问答的自包含 Markdown 输出——与 Web SSE JSON 帧完全解耦。
+     * 包含记录 ID、结果 Markdown 表格（兼容 {@code data{fields,data}} 与 {@code rows:List<Map>} 两种形态），
+     * 以及（当存在图表图片 URL 时）Markdown 图片行；无图表时省略图片行。
+     */
+    static String toMarkdownAnswer(Map<String, Object> result, String question) {
+        StringBuilder sb = new StringBuilder();
+        if (question != null && !question.isEmpty()) {
+            sb.append("**问**：").append(question).append("\n\n");
+        }
+        Object rid = result.get("recordId");
+        if (rid == null) {
+            rid = result.get("record_id");
+        }
+        if (rid != null) {
+            sb.append("**记录 ID**：").append(rid).append("\n\n");
+        }
+        Object sql = result.get("sql");
+        if (sql != null) {
+            sb.append("**SQL**：`").append(sql).append("`\n\n");
+        }
+        List<String> columns = new ArrayList<String>();
+        List<List<Object>> tableRows = new ArrayList<List<Object>>();
+        Object data = result.get("data");
+        if (data instanceof Map) {
+            Object fields = ((Map<?, ?>) data).get("fields");
+            Object rowsData = ((Map<?, ?>) data).get("data");
+            if (fields instanceof List) {
+                for (Object f : (List<?>) fields) {
+                    columns.add(String.valueOf(f));
+                }
+            }
+            if (rowsData instanceof List) {
+                for (Object r : (List<?>) rowsData) {
+                    if (r instanceof List) {
+                        List<Object> row = new ArrayList<Object>();
+                        for (Object c : (List<?>) r) {
+                            row.add(c);
+                        }
+                        tableRows.add(row);
+                    }
+                }
+            }
+        } else {
+            Object rows = result.get("rows");
+            if (rows instanceof List) {
+                for (Object r : (List<?>) rows) {
+                    if (r instanceof Map) {
+                        Map<?, ?> rowMap = (Map<?, ?>) r;
+                        if (columns.isEmpty() && !rowMap.isEmpty()) {
+                            for (Object k : rowMap.keySet()) {
+                                columns.add(String.valueOf(k));
+                            }
+                        }
+                        List<Object> row = new ArrayList<Object>();
+                        for (String col : columns) {
+                            row.add(rowMap.get(col));
+                        }
+                        tableRows.add(row);
+                    }
+                }
+            }
+        }
+        if (!columns.isEmpty()) {
+            sb.append("| ");
+            for (String col : columns) {
+                sb.append(col).append(" | ");
+            }
+            sb.append("\n| ");
+            for (int ci = 0; ci < columns.size(); ci++) {
+                sb.append("--- | ");
+            }
+            sb.append("\n");
+            for (List<Object> row : tableRows) {
+                sb.append("| ");
+                for (Object cell : row) {
+                    sb.append(cell == null ? "" : cell).append(" | ");
+                }
+                sb.append("\n");
+            }
+            sb.append("\n");
+        }
+        Object img = result.get("imageUrl");
+        if (img == null) {
+            img = result.get("image_url");
+        }
+        if (img != null && !String.valueOf(img).isEmpty()) {
+            sb.append("![](").append(img).append(")\n\n");
+        }
+        return sb.toString();
+    }
+
+
+    // ===== SQLBot 预设客户端兼容层：工具名别名（零改造接入）=====
+    //
+    // SQLBot MCP 的 7 个 operation_id（mcp.py）：access_token、mcp_start、mcp_ws_list、
+    // mcp_datasource_list（注意路由 /mcp_ds_list 的 operation_id 是 mcp_datasource_list）、
+    // mcp_model_list、mcp_question、mcp_assistant。以下别名委托既有实现，参数按 SQLBot
+    // snake_case 签名声明；身份统一由 sa-token-login provider 从 X-SQLBOT-TOKEN: Bearer 注入，
+    // 工具方法不再接收 token 参数（复用 access_token 签发的令牌，不签新 token、不做新鉴权机制）。
+
+    /** 校验当前用户可访问指定工作空间：管理员放行，普通成员须存在于 sys_user_ws（对齐 SQLBot user_ws_options）。 */
+    private void requireWorkspace(Map<String, Object> user, long oid) {
+        if (oid <= 0) {
+            return;
+        }
+        if (currentUserService().isAdmin(user)) {
+            return;
+        }
+        UserWsRepository repo = SpringUtils.getBean(UserWsRepository.class);
+        if (!repo.find(Rows.lng(user, "id", 0L), oid).isPresent()) {
+            throw new BadRequestException(I18n.msg("mcp.error.user.not.in.workspace"));
+        }
+    }
+
+    private CurrentUserService currentUserService() {
+        return SpringUtils.getBean(CurrentUserService.class);
+    }
+
+    /**
+     * 临时切换到指定工作空间（对齐 SQLBot mcp_start 的 {@code user.oid = oid}）：
+     * 覆盖 {@link AuthContext} 的当前用户视图，不改变用户持久默认工作空间；返回原上下文以便恢复。
+     */
+    private AuthContext enterWorkspace(long oid) {
+        CurrentUserService svc = currentUserService();
+        AuthContext existing = AuthContext.current();
+        AuthContext temp = new AuthContext();
+        if (existing != null) {
+            temp.setChannel(existing.getChannel());
+            temp.setAssistant(existing.getAssistant());
+            temp.setRequestOrigin(existing.getRequestOrigin());
+        }
+        Map<String, Object> user = new HashMap<String, Object>(svc.currentUser());
+        user.put("oid", oid);
+        temp.setCurrentUser(user);
+        AuthContext.set(temp);
+        return existing;
+    }
+
+    private void restoreWorkspace(AuthContext existing) {
+        if (existing != null) {
+            AuthContext.set(existing);
+        } else {
+            AuthContext.clear();
+        }
+    }
+
+    /** SQLBot 侧 datasource_id/chat_id/custom_model 为 int|str 联合类型：Number/字符串统一转 Long。 */
+    static Long longArgOrNull(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof Number) {
+            return ((Number) value).longValue();
+        }
+        String s = String.valueOf(value).trim();
+        if (s.isEmpty()) {
+            return null;
+        }
+        return Long.parseLong(s);
+    }
+
+    /** mcp_start 响应组装（A11/L2）：只保留 access_token 与 chat_id。 */
+    static Map<String, Object> mcpStartResponse(String resToken, Map<String, Object> chatInfo) {
+        Map<String, Object> out = new LinkedHashMap<String, Object>();
+        if (resToken != null) {
+            out.put("access_token", resToken);
+        }
+        if (chatInfo != null) {
+            out.put("chat_id", chatInfo.get("id"));
+        }
+        return out;
+    }
+
+    /** 兼容 SQLBot mcp_start：可带 username/password（现场登录）、oid、datasource_id、question；
+     *  身份由统一 sa-token header（X-SQLBOT-TOKEN: Bearer）注入，响应含 access_token 与 chat_id。 */
+    @Tool(value = "mcp_start", description = "兼容 SQLBot mcp_start：开启问数会话，响应含 access_token 与 chat_id")
+    public String mcp_start(@ToolArg(value = "username", required = false, description = "用户名，用于换取访问 token") String username,
+                            @ToolArg(value = "password", required = false, description = "密码，用于换取访问 token") String password,
+                            @ToolArg(value = "oid", required = false, description = "组织/工作空间 ID，不传则取当前用户所属组织") Long oid,
+                            @ToolArg(value = "datasource_id", required = false, description = "数据源 ID（SQLBot 兼容命名，数字 ID）") Long datasourceId,
+                            @ToolArg(value = "question", required = false, description = "自然语言问题（问数输入）") String question) throws Exception {
+        ObjectMapper mapper = SpringUtils.getBean(ObjectMapper.class);
+        AuthContext previous = null;
+        try {
+            // 身份由框架 sa-token-login provider 从统一 header 注入并落到 StpUtil 上下文
+            String resToken = null;
+            if (username != null && password != null) {
+                // SQLBot mcp_start 支持现场账号口令登录并返回新令牌
+                String login = access_token(username, password);
+                Map<String, Object> parsed = mapper.readValue(login, Map.class);
+                Object issued = parsed.get("token");
+                if (issued == null) {
+                    return login; // 登录失败：透传可读错误
+                }
+                resToken = String.valueOf(issued);
+                StpUtil.setTokenValue(resToken);
+            }
+            if (resToken == null) {
+                try {
+                    resToken = StpUtil.getTokenValue();
+                } catch (Exception ignored) {
+                    // 无会话：保持 null（SQLBot 对应 res_token=None）
+                }
+            }
+            if (oid != null && oid > 0) {
+                requireWorkspace(currentUserService().currentUser(), oid);
+                previous = enterWorkspace(oid);
+            }
+            String started = chat_start(longArgOrNull(datasourceId), question);
+            Map<String, Object> info = mapper.readValue(started, Map.class);
+            if (info.containsKey("error")) {
+                return started;
+            }
+            return mapper.writeValueAsString(mcpStartResponse(resToken, info));
+        } catch (ForbiddenException e) {
+            throw e;
+        } catch (Exception e) {
+            return errorJson(mapper, "mcp_start", e);
+        } finally {
+            restoreWorkspace(previous);
+        }
+    }
+
+    /** 兼容 SQLBot mcp_ws_list → workspace_list。 */
+    @Tool(value = "mcp_ws_list", description = "兼容 SQLBot mcp_ws_list：列出当前用户可管理的工作空间")
+    public String mcp_ws_list() throws Exception {
+        ObjectMapper mapper = SpringUtils.getBean(ObjectMapper.class);
+        try {
+            return workspace_list();
+        } catch (ForbiddenException e) {
+            throw e;
+        } catch (Exception e) {
+            return errorJson(mapper, "mcp_ws_list", e);
+        }
+    }
+
+    /** 兼容 SQLBot mcp_datasource_list（路由 /mcp_ds_list 的 operation_id）→ datasource_list。 */
+    @Tool(value = "mcp_datasource_list", description = "兼容 SQLBot mcp_datasource_list：列出当前用户可用的数据源")
+    public String mcp_datasource_list(@ToolArg(value = "oid", required = false, description = "组织/工作空间 ID，不传则取当前用户所属组织") Long oid) throws Exception {
+        ObjectMapper mapper = SpringUtils.getBean(ObjectMapper.class);
+        try {
+            // 对齐 SQLBot mcp_ds_list：显式 oid 时校验成员关系（非成员 400，而非静默忽略）
+            requireWorkspace(currentUserService().currentUser(), oid == null ? 0L : oid);
+            return datasource_list(oid);
+        } catch (ForbiddenException e) {
+            throw e;
+        } catch (Exception e) {
+            return errorJson(mapper, "mcp_datasource_list", e);
+        }
+    }
+
+    /** 兼容 SQLBot mcp_model_list → model_list：oid 指定工作空间（非成员拒绝），缺省用当前工作空间。 */
+    @Tool(value = "mcp_model_list", description = "兼容 SQLBot mcp_model_list：列出当前工作空间可用的对话模型")
+    public String mcp_model_list(@ToolArg(value = "oid", required = false, description = "组织/工作空间 ID，不传则取当前用户所属组织") Long oid) throws Exception {
+        ObjectMapper mapper = SpringUtils.getBean(ObjectMapper.class);
+        try {
+            if (oid == null || oid <= 0) {
+                return model_list();
+            }
+            requireWorkspace(currentUserService().currentUser(), oid);
+            AiModelService service = SpringUtils.getBean(AiModelService.class);
+            return mapper.writeValueAsString(service.listByWsWithDefault(oid));
+        } catch (ForbiddenException e) {
+            throw e;
+        } catch (Exception e) {
+            return errorJson(mapper, "mcp_model_list", e);
+        }
+    }
+
+    /**
+     * 兼容 SQLBot mcp_question → question_answer。
+     *
+     * <p>{@code lang} 用于本次调用的错误文案语言；{@code stream} 在本工具层忽略（MCP 协议单次返回），
+     * HTTP 兼容层 {@code SqlbotMcpCompatController} 在 {@code stream=true} 时改走 SSE 链路。</p>
+     */
+    @Tool(value = "mcp_question", description = "兼容 SQLBot mcp_question：自然语言转SQL并只读执行")
+    public String mcp_question(@ToolArg(value = "chat_id", required = false, description = "会话 ID（SQLBot 兼容命名，数字 ID）") Long chatId,
+                               @ToolArg(value = "question", description = "自然语言问题（问数输入）") String question,
+                               @ToolArg(value = "datasource_id", required = false, description = "数据源 ID（SQLBot 兼容命名，数字 ID）") Long datasourceId,
+                               @ToolArg(value = "custom_model", required = false, description = "对话模型（SQLBot 兼容命名，数字 ID）") Long customModel,
+                               @ToolArg(value = "lang", required = false, description = "回答语言，如 zh / en") String lang,
+                               @ToolArg(value = "stream", required = false, description = "是否流式返回结果") Boolean stream,
+                               @ToolArg(value = "with_chart", required = false, description = "是否生成图表（默认 false 只返回数据，省约 1.4s；true 才生成图表配置与图片）") Boolean withChart,
+                               @ToolArg(value = "return_img", required = false, description = "是否渲染图片（仅 with_chart=true 时生效，SQLBot 兼容命名）") Boolean returnImg) throws Exception {
+        ObjectMapper mapper = SpringUtils.getBean(ObjectMapper.class);
+        Locale previous = LocaleContextHolder.getLocale();
+        try {
+            if (lang != null && !lang.trim().isEmpty()) {
+                LocaleContextHolder.setLocale(Locale.forLanguageTag(lang.trim()));
+            }
+            Long dsId;
+            Long chatIdL;
+            Long modelL;
+            try {
+                dsId = longArgOrNull(datasourceId);
+                chatIdL = longArgOrNull(chatId);
+                modelL = longArgOrNull(customModel);
+            } catch (NumberFormatException nfe) {
+                // A8：字段格式非法按 SQLBot 校验口径 400，不进入问数执行
+                Map<String, Object> err = new LinkedHashMap<String, Object>();
+                err.put("error", I18n.msg("mcp.error.invalid.id"));
+                return mapper.writeValueAsString(err);
+            }
+            if (question == null || question.trim().isEmpty()) {
+                Map<String, Object> err = new LinkedHashMap<String, Object>();
+                err.put("error", I18n.msg("i18n_miss_args", "question"));
+                return mapper.writeValueAsString(err);
+            }
+            // A1/D2：无 chat_id 时先创建 MCP 会话（origin=1，brief=问题前 20 字符）
+            chatIdL = resolveChatForQuestion(chatIdL, question);
+
+            Map<String, Object> body = new LinkedHashMap<String, Object>();
+            body.put("chat_id", chatIdL);
+            body.put("question", question);
+            if (dsId != null) {
+                body.put("datasource_id", dsId);
+            }
+            if (modelL != null) {
+                body.put("custom_model", modelL);
+            }
+            if (returnImg != null) {
+                body.put("return_img", returnImg);
+            }
+            applyFinishStep(body, withChart);
+            Map<String, Object> result = SpringUtils.getBean(ChatQuestionService.class).ask(body);
+            // A15：非交互问答在 JSON 中附带自包含 Markdown（记录 ID + 结果表格 + 图片行），与 SSE 帧解耦
+            result.put("markdown", toMarkdownAnswer(result, question));
+            return mapper.writeValueAsString(result);
+        } catch (ForbiddenException e) {
+            throw e;
+        } catch (Exception e) {
+            // A8：非流式问数运行期错误 → success=false（HTTP 层映射 500）
+            Map<String, Object> err = new LinkedHashMap<String, Object>();
+            err.put("success", false);
+            err.put("message", e.getMessage() == null ? e.toString() : e.getMessage());
+            return mapper.writeValueAsString(err);
+        } finally {
+            if (previous != null) {
+                LocaleContextHolder.setLocale(previous);
+            } else {
+                LocaleContextHolder.resetLocaleContext();
+            }
+        }
+    }
+
+    /**
+     * A7/M4：MCP 数据源列表统一裁掉 {@code configuration}/{@code embedding}/{@code table_relation}/
+     * {@code recommended_config}，并按名称升序。原地修改传入列表（REST 列表使用另一份 VO，不受影响）。
+     */
+    static void sanitizeDatasourceList(List<Map<String, Object>> list) {
+        for (Map<String, Object> row : list) {
+            row.remove("configuration");
+            row.remove("embedding");
+            row.remove("table_relation");
+            row.remove("recommended_config");
+        }
+        list.sort(Comparator.comparing(row -> Rows.str(row, "name") == null ? "" : Rows.str(row, "name")));
+    }
+
+    /**
+     * mcp_question 的会话解析（A1/D2）：已有 chat_id 原样复用；缺省时创建 MCP 会话
+     * （不建 first_chat 空记录），供流式/非流式共用。
+     */
+    Long resolveChatForQuestion(Long chatId, String question) {
+        if (chatId != null && chatId > 0L) {
+            return chatId;
+        }
+        Map<String, Object> body = new LinkedHashMap<String, Object>();
+        body.put("question", question);
+        body.put("origin", 1);
+        Map<String, Object> chat = SpringUtils.getBean(ChatService.class).startForMcp(body);
+        return Rows.lng(chat, "id", 0L);
+    }
+
+    /**
+     * 兼容 SQLBot {@code mcp_assistant}（A4/D3/D4）。
+     *
+     * <p>{@code url} 与 {@code authorization} 必填；以合成身份创建会话与真实记录，
+     * 从第三方数据接口拉取宿主数据源，并以 {@code finish_step=QUERY_DATA} 完成问数
+     * （只出 SQL 与数据，不生成图表/图片）。宿主返回多个数据源时取第一个，也可用
+     * {@code datasourceId} 指定宿主侧数据源 id。</p>
+     *
+     * <p>{@code stream} 接受但忽略：MCP 工具层单次返回 JSON；HTTP 兼容层按 stream 分流。
+     * 问题文本优先取 {@code question}，同时兼容早期调用方的 {@code message}。</p>
+     */
+    @Tool(value = "mcp_assistant", description = "兼容 SQLBot mcp_assistant：第三方数据接口问数（question/url/authorization/stream/datasourceId）")
+    public String mcp_assistant(@ToolArg(value = "question", required = false, description = "自然语言问题（问数输入）") String question,
+                                @ToolArg(value = "url", required = false, description = "第三方数据接口地址（mcp_assistant 场景）") String url,
+                                @ToolArg(value = "authorization", required = false, description = "第三方接口的鉴权头（Bearer token）") String authorization,
+                                @ToolArg(value = "stream", required = false, description = "是否流式返回结果") Boolean stream,
+                                @ToolArg(value = "message", required = false, description = "附加消息或说明") String message,
+                                @ToolArg(value = "datasourceId", required = false, description = "数据源 ID，指定查询的数据源；不传则使用默认数据源") Long datasourceId)
+            throws Exception {
+        String ask = question != null && !question.trim().isEmpty() ? question : message;
+        ObjectMapper mapper = SpringUtils.getBean(ObjectMapper.class);
+        try {
+            Map<String, Object> result = SpringUtils.getBean(McpAssistantSupport.class)
+                    .ask(ask, url, authorization, datasourceId);
+            if (Boolean.FALSE.equals(result.get("success"))) {
+                Map<String, Object> err = new LinkedHashMap<String, Object>();
+                err.put("error", result.get("message"));
+                return mapper.writeValueAsString(err);
+            }
+            return mapper.writeValueAsString(result);
+        } catch (ForbiddenException e) {
+            throw e;
+        } catch (Exception e) {
+            return errorJson(mapper, "mcp_assistant", e);
+        }
+    }
+}
