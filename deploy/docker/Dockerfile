@@ -8,7 +8,7 @@
 #   （路径以本机 ~/.m2/settings.xml 的 localRepository 为准；默认 ~/.m2/repository 可能没有 fw-plus 构件）
 #
 # 两个前置条件：
-# 1) 父 POM com.xiongx9527.fw.plus:fw-plus-ai-build:0.1.1-SNAPSHOT 与 fw-plus-* 构件不在本仓库，
+# 1) 父 POM com.xiongx9527.fw.plus.ai:fw-plus-ai-build:0.1.1-SNAPSHOT 与 fw-plus-* 构件不在本仓库，
 #    需先在 java-framework 的 dev 分支安装到本地仓库：
 #      cd ../java-framework && mvn install -Drevision=0.1.1-SNAPSHOT -DskipTests
 #    容器内构建复用这份仓库：用命名构建上下文 m2repo 把宿主本地仓库挂进来，首次拷入
