@@ -26,11 +26,11 @@ public class SqlCacheCleanupTask {
 
     private final SqlVectorCacheService cacheService;
     private final SysArgRepository sysArgRepository;
-    private final com.xiongx9527.askdata.common.lock.SingleWorkerGuard singleWorkerGuard;
+    private final com.xiongx9527.fw.plus.lock.SingleWorkerGuard singleWorkerGuard;
 
     public SqlCacheCleanupTask(SqlVectorCacheService cacheService, SysArgRepository sysArgRepository,
                                @org.springframework.beans.factory.annotation.Autowired(required = false)
-                               com.xiongx9527.askdata.common.lock.SingleWorkerGuard singleWorkerGuard) {
+                               com.xiongx9527.fw.plus.lock.SingleWorkerGuard singleWorkerGuard) {
         this.cacheService = cacheService;
         this.sysArgRepository = sysArgRepository;
         this.singleWorkerGuard = singleWorkerGuard;

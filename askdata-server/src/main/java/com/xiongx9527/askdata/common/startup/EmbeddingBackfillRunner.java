@@ -1,7 +1,7 @@
 package com.xiongx9527.askdata.common.startup;
 
 import com.xiongx9527.askdata.ai.EmbeddingService;
-import com.xiongx9527.askdata.common.lock.SingleWorkerGuard;
+import com.xiongx9527.fw.plus.lock.SingleWorkerGuard;
 import com.xiongx9527.askdata.common.util.Rows;
 import com.xiongx9527.askdata.datasource.embedding.DatasourceEmbeddingService;
 import com.xiongx9527.askdata.terminology.TerminologyRecallService;
@@ -38,6 +38,9 @@ import java.util.function.IntConsumer;
 public class EmbeddingBackfillRunner {
 
     private static final Logger log = LoggerFactory.getLogger(EmbeddingBackfillRunner.class);
+
+    /** 向量回填守卫键（原 askdata 版 SingleWorkerGuard 常量；框架版未定义，迁移后在此保留）。 */
+    private static final String EMBEDDING_BACKFILL_KEY = "sqlbot:startup:embedding";
 
     private final EmbeddingService embeddingService;
 
@@ -116,7 +119,7 @@ public class EmbeddingBackfillRunner {
                 log.info("手动重建进行中或已有回填在执行，跳过启动期向量回填");
                 return;
             }
-            if (!singleWorkerGuard.tryAcquire(SingleWorkerGuard.EMBEDDING_BACKFILL_KEY)) {
+            if (!singleWorkerGuard.tryAcquire(EMBEDDING_BACKFILL_KEY)) {
                 log.info("本次启动未获得单 worker 守卫，跳过向量回填（不重试）");
                 if (jobCoordinator != null) {
                     jobCoordinator.endStartupBackfill();
@@ -148,7 +151,7 @@ public class EmbeddingBackfillRunner {
     /** 释放守卫（应用关闭时）。 */
     @javax.annotation.PreDestroy
     public void release() {
-        singleWorkerGuard.release(SingleWorkerGuard.EMBEDDING_BACKFILL_KEY);
+        singleWorkerGuard.release(EMBEDDING_BACKFILL_KEY);
     }
 
     // ------------------------------------------------------------------

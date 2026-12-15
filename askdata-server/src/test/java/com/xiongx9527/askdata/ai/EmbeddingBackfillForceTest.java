@@ -2,7 +2,7 @@ package com.xiongx9527.askdata.ai;
 
 import com.xiongx9527.askdata.support.MysqlTestSupport;
 
-import com.xiongx9527.askdata.common.lock.SingleWorkerGuard;
+import com.xiongx9527.fw.plus.lock.SingleWorkerGuard;
 import com.xiongx9527.askdata.common.startup.EmbeddingBackfillRunner;
 import com.xiongx9527.askdata.datasource.embedding.DatasourceEmbeddingService;
 import com.xiongx9527.askdata.support.MetadbMigration;

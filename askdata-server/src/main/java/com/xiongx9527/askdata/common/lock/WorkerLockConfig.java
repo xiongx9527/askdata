@@ -1,5 +1,8 @@
 package com.xiongx9527.askdata.common.lock;
 
+import com.xiongx9527.fw.plus.lock.DbWorkerLock;
+import com.xiongx9527.fw.plus.lock.RedisWorkerLock;
+import com.xiongx9527.fw.plus.lock.WorkerLock;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;

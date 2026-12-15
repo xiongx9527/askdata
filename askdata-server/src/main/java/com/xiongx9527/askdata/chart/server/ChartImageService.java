@@ -98,7 +98,7 @@ public class ChartImageService {
 
     /** 清理任务的单实例守卫（为空时不加锁，单机场景）。 */
     @Autowired(required = false)
-    private com.xiongx9527.askdata.common.lock.SingleWorkerGuard singleWorkerGuard;
+    private com.xiongx9527.fw.plus.lock.SingleWorkerGuard singleWorkerGuard;
 
     @Autowired
     public ChartImageService(ChatChartBuilder chartBuilder, ChartImageRenderer renderer,
